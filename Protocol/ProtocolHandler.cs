@@ -193,10 +193,16 @@ public sealed class ProtocolHandler
         {
             var packet = JsonSerializer.Deserialize<Packet>(received.Data, JsonOptions);
             if (packet == null) return;
-            
+
             var age = DateTimeOffset.UtcNow.ToUnixTimeSeconds() - packet.Timestamp;
             if (Math.Abs(age) > 300) return;
-            
+
+            if (_security.IsNonceUsed(packet.Nonce)) return;
+
+            if (!VerifyPacketSignature(packet)) return;
+
+            _security.MarkNonceUsed(packet.Nonce);
+
             switch (packet.Type)
             {
                 case PacketType.Ping:
@@ -259,5 +265,23 @@ public sealed class ProtocolHandler
             }
         }
         catch { }
+    }
+
+    private bool VerifyPacketSignature(Packet packet)
+    {
+        try
+        {
+            var dataToVerify = new byte[1 + 8 + 16 + packet.Payload.Length];
+            dataToVerify[0] = (byte)packet.Type;
+            BitConverter.GetBytes(packet.Timestamp).CopyTo(dataToVerify, 1);
+            packet.Nonce.CopyTo(dataToVerify, 9);
+            packet.Payload.CopyTo(dataToVerify, 25);
+
+            return SecurityLayer.Verify(dataToVerify, packet.Signature, packet.SenderId);
+        }
+        catch
+        {
+            return false;
+        }
     }
 }

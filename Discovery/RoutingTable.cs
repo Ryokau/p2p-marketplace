@@ -81,9 +81,9 @@ public sealed class RoutingTable
     public List<NodeInfo> GetClosestNodes(byte[] targetId, int count = K)
     {
         var allNodes = _buckets.SelectMany(b => b.Values).ToList();
-        
+
         return allNodes
-            .OrderBy(n => ComputeDistance(n.NodeId, targetId))
+            .OrderBy(n => XorDistance(n.NodeId, targetId), ByteArrayComparer.Instance)
             .Take(count)
             .ToList();
     }
@@ -154,5 +154,25 @@ public sealed class RoutingTable
             else break;
         }
         return count;
+    }
+
+    private sealed class ByteArrayComparer : IComparer<byte[]>
+    {
+        public static readonly ByteArrayComparer Instance = new();
+
+        public int Compare(byte[]? x, byte[]? y)
+        {
+            if (x == null && y == null) return 0;
+            if (x == null) return -1;
+            if (y == null) return 1;
+
+            var len = Math.Min(x.Length, y.Length);
+            for (int i = 0; i < len; i++)
+            {
+                if (x[i] < y[i]) return -1;
+                if (x[i] > y[i]) return 1;
+            }
+            return x.Length.CompareTo(y.Length);
+        }
     }
 }

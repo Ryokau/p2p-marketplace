@@ -15,6 +15,14 @@ public sealed class UdpTransceiver : IAsyncDisposable
     private static readonly TimeSpan HolePunchTtl = TimeSpan.FromSeconds(30);
     private static readonly TimeSpan KeepAliveInterval = TimeSpan.FromSeconds(15);
 
+    private static readonly IPEndPoint[] StunServers =
+    {
+        new(IPAddress.Parse("74.125.250.129"), 19302),   // Google STUN 1
+        new(IPAddress.Parse("64.233.163.127"), 19302),   // Google STUN 2
+        new(IPAddress.Parse("108.177.98.127"), 19302),   // Google STUN 3
+        new(IPAddress.Parse("173.194.72.127"), 19302),   // Google STUN 4
+    };
+
     public event Func<ReceivedPacket, Task>? OnPacketReceived;
     public int LocalPort { get; private set; }
     public IPEndPoint? LocalEndPoint { get; private set; }
@@ -60,19 +68,35 @@ public sealed class UdpTransceiver : IAsyncDisposable
         var startTime = DateTime.UtcNow;
         var punchPacket = new byte[] { 0x50, 0x55, 0x4E, 0x43, 0x48 };
 
+        var baseDelay = 50;
+        var attempt = 0;
+
         while (DateTime.UtcNow - startTime < timeout)
         {
             try
             {
                 await _client.SendAsync(punchPacket, punchPacket.Length, peerEndpoint);
-                
+
+                for (int portOffset = -2; portOffset <= 2; portOffset++)
+                {
+                    if (portOffset == 0) continue;
+                    var predictedPort = peerEndpoint.Port + portOffset;
+                    if (predictedPort > 0 && predictedPort <= 65535)
+                    {
+                        var predictedEndpoint = new IPEndPoint(peerEndpoint.Address, predictedPort);
+                        await _client.SendAsync(punchPacket, punchPacket.Length, predictedEndpoint);
+                    }
+                }
+
                 if (_punchedHoles.TryGetValue(key, out var lastSeen))
                 {
                     if (DateTime.UtcNow - lastSeen < HolePunchTtl)
                         return true;
                 }
-                
-                await Task.Delay(100);
+
+                attempt++;
+                var delay = Math.Min(baseDelay * (1 << Math.Min(attempt, 4)), 500);
+                await Task.Delay(delay);
             }
             catch (SocketException)
             {
@@ -83,7 +107,17 @@ public sealed class UdpTransceiver : IAsyncDisposable
         return false;
     }
 
-    public async Task<IPEndPoint?> GetPublicEndpointAsync(IPEndPoint stunServer, TimeSpan timeout)
+    public async Task<IPEndPoint?> GetPublicEndpointAsync(TimeSpan timeout)
+    {
+        foreach (var stunServer in StunServers)
+        {
+            var result = await GetPublicEndpointFromServerAsync(stunServer, timeout);
+            if (result != null) return result;
+        }
+        return null;
+    }
+
+    private async Task<IPEndPoint?> GetPublicEndpointFromServerAsync(IPEndPoint stunServer, TimeSpan timeout)
     {
         if (_client == null)
             throw new InvalidOperationException("Transceiver não iniciado");
@@ -94,7 +128,7 @@ public sealed class UdpTransceiver : IAsyncDisposable
         Random.Shared.NextBytes(request.AsSpan(8, 12));
 
         await _client.SendAsync(request, request.Length, stunServer);
-        
+
         using var cts = new CancellationTokenSource(timeout);
         try
         {

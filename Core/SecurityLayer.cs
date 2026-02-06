@@ -1,14 +1,19 @@
 using Sodium;
+using System.Collections.Concurrent;
 using System.Security.Cryptography;
 
 namespace P2PMarketplace.Core;
 
-public sealed class SecurityLayer
+public sealed class SecurityLayer : IDisposable
 {
     private readonly byte[] _privateKey;
     private readonly byte[] _publicKey;
     private readonly byte[] _x25519PrivateKey;
     private readonly byte[] _x25519PublicKey;
+
+    private readonly ConcurrentDictionary<string, DateTime> _usedNonces = new();
+    private static readonly TimeSpan NonceExpiration = TimeSpan.FromMinutes(6);
+    private bool _disposed;
 
     public byte[] PublicKey => _publicKey;
     public byte[] NodeId => _publicKey;
@@ -164,6 +169,39 @@ public sealed class SecurityLayer
             if (dist1[i] > dist2[i]) return 1;
         }
         return 0;
+    }
+
+    public bool IsNonceUsed(byte[] nonce)
+    {
+        var key = Convert.ToHexString(nonce);
+        CleanExpiredNonces();
+        return _usedNonces.ContainsKey(key);
+    }
+
+    public void MarkNonceUsed(byte[] nonce)
+    {
+        var key = Convert.ToHexString(nonce);
+        _usedNonces[key] = DateTime.UtcNow;
+    }
+
+    private void CleanExpiredNonces()
+    {
+        var cutoff = DateTime.UtcNow - NonceExpiration;
+        foreach (var kvp in _usedNonces)
+        {
+            if (kvp.Value < cutoff)
+                _usedNonces.TryRemove(kvp.Key, out _);
+        }
+    }
+
+    public void Dispose()
+    {
+        if (_disposed) return;
+        _disposed = true;
+
+        CryptographicOperations.ZeroMemory(_privateKey);
+        CryptographicOperations.ZeroMemory(_x25519PrivateKey);
+        _usedNonces.Clear();
     }
 
     private static byte[] DeriveAesKey(byte[] secret)
